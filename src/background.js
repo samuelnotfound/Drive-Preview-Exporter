@@ -17,5 +17,25 @@ importScripts(
     'background/lifecycle.js'
 );
 
-chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true })
-    .catch(error => console.warn('Could not enable the exporter side panel.', error));
+chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: false })
+    .catch(error => console.warn('Could not configure the exporter side panel.', error));
+
+async function openExportDesk(tab) {
+    // open() needs the original toolbar gesture, before any asynchronous work.
+    chrome.sidePanel.open({ windowId: tab.windowId }).catch(console.warn);
+    if (!tab.id || !tab.url?.startsWith('https://drive.google.com/')) return;
+    const message = { action: 'exportDeskClick', url: tab.url };
+    // A newly opened Drive file may still be mounting its document_idle scripts.
+    for (let attempt = 0; attempt < 9; attempt++) {
+        try {
+            const state = await chrome.tabs.sendMessage(tab.id, message, { frameId: 0 });
+            if (state?.kind || !tab.url.includes('/file/d/')) return;
+        } catch (error) {
+            if (!String(error.message).includes('Receiving end does not exist')) return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 250));
+        const current = await chrome.tabs.get(tab.id).catch(() => null);
+        if (!current?.active || current.url !== tab.url) return;
+    }
+}
+chrome.action.onClicked.addListener(openExportDesk);

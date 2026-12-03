@@ -55,12 +55,6 @@ h1 em {
 .sub,.caption span,.status {
   color: #5e5964;
 }
-nav {
-  display: flex;
-  gap: .7rem;
-  flex-wrap: wrap;
-  margin: 1.5rem 0;
-}
 .key {
   --face: #e9dbff;
   --base: #af92d1;
@@ -78,20 +72,14 @@ nav {
   border-radius: .7rem;
   transition: transform .14s,box-shadow .14s;
 }
-.key span {
-  margin-right: .2em;
-}
-.key:active,.key[aria-pressed=true] {
+.key:active {
   transform: translateY(3px);
   box-shadow: 0 1px 0 var(--ink),inset 0 2px 2px #0001;
 }
-.pdf-key,.print-key {
+.print-key {
   --face: #cce7ff;
   --base: #94b9de;
   --ink: #2c5176;
-}
-.tv-key {
-  --face: #e9d6ff;
 }
 :focus-visible {
   outline: 3px solid #2a5caa;
@@ -154,35 +142,6 @@ nav {
 .paper h2 {
   font-size: clamp(1.1rem,6vw,1.65rem);
   letter-spacing: -.06em;
-}
-.paper p:not(.paper-meta) {
-  font-size: .79rem;
-  line-height: 1.4;
-}
-.art-print {
-  height: 2.65rem;
-  display: flex;
-  align-items: center;
-  gap: 6%;
-  margin: .4rem 0;
-  border-block: 1px dashed #777;
-}
-.art-print i {
-  width: 18%;
-  aspect-ratio: 1.35;
-  border-radius: 50%;
-  background: #434153;
-}
-.art-print i:nth-child(2) {
-  border-radius: 50%;
-  aspect-ratio: 1;
-  transform: translateY(-2px);
-  background: #837d91;
-}
-.art-print i:last-child {
-  width: 26%;
-  aspect-ratio: 2.7;
-  background: #504c5a;
 }
 .paper-end {
   display: flex;
@@ -309,3 +268,8 @@ nav {
 @media (prefers-reduced-motion: reduce) {
   .key { transition: none; }
 }
+
+section { margin-top: 1.5rem; }
+.sub, #document-name { overflow-wrap: anywhere; }
+#page-image { display: block; max-width: 100%; max-height: 10rem; margin: .4rem auto; object-fit: contain; }
+.print-key:disabled { opacity: .6; cursor: wait; }

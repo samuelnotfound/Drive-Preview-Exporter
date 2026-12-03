@@ -464,6 +464,7 @@
                     // Commit the page and its URL together. A placeholder
                     // repeating page N's blob at page N+1 must not enter PDF.
                     pdf.capturedPages.set(pageNumber, jpeg);
+                    app.exportDesk?.page(image, jpeg, pageNumber, pages.length);
                     if (source) capturedBlobSources.add(source);
                     lastError = null;
                     break;

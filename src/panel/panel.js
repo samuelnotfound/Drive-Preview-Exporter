@@ -1,54 +1,93 @@
 const pdf = document.querySelector('#pdf');
 const video = document.querySelector('#video');
-const print = document.querySelector('#print');
-const play = document.querySelector('#play');
 const paper = document.querySelector('.paper');
-const scene = document.querySelector('.scene');
-const time = document.querySelector('.time');
-const printStatus = document.querySelector('#print-status');
-const tvStatus = document.querySelector('#tv-status');
+const thumbnail = document.querySelector('#page-image');
+const subtitle = document.querySelector('.sub');
+const print = document.querySelector('#print');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+let windowId;
+let activeTabId;
+let imageKey = '';
+let revision = 0;
 let printing;
-let frame = 0;
-let elapsed = 0;
-let started = 0;
-function stopTV() {
-  cancelAnimationFrame(frame);
-  frame = 0;
-  play.textContent = elapsed >= 8000 ? 'Replay sample' : elapsed ? 'Resume sample' : 'Play sample';
+
+function clearPanel(text) {
+    pdf.hidden = video.hidden = true;
+    imageKey = '';
+    thumbnail.hidden = true;
+    thumbnail.removeAttribute('src');
+    subtitle.textContent = text;
+    printing?.cancel();
 }
-function updateTV(now) {
-  elapsed = Math.min(8000, now - started);
-  time.textContent = '00:' + String(Math.floor(elapsed / 1000)).padStart(2, '0');
-  scene.style.setProperty('--pan', (elapsed / 8000 * 12) + '%');
-  scene.style.setProperty('--sun-y', (elapsed / 8000 * 95) + '%');
-  if (elapsed < 8000) frame = requestAnimationFrame(updateTV);
-  else { stopTV(); tvStatus.textContent = 'Last sample frame'; }
+
+function render(state) {
+    pdf.hidden = state.kind !== 'pdf';
+    video.hidden = state.kind !== 'video';
+    if (pdf.hidden && video.hidden) {
+        clearPanel('Open a Google Drive PDF or video preview.');
+        return;
+    }
+    subtitle.textContent = state.name || (pdf.hidden ? 'Drive video' : 'Drive PDF');
+    if (state.kind === 'video') { imageKey = ''; return; }
+    document.querySelector('#document-name').textContent = state.name || 'Drive PDF';
+    document.querySelector('#page-count').textContent = state.page ? state.page + ' / ' + state.total : 'PDF';
+    document.querySelector('#print-status').textContent = [state.status, state.detail].filter(Boolean).join(' · ') ||
+        'Click the extension icon to download this PDF.';
+    print.disabled = !!state.busy;
+    if (state.imageKey !== imageKey) {
+        imageKey = state.imageKey;
+        thumbnail.hidden = !state.thumbnail;
+        if (state.thumbnail) {
+            thumbnail.src = state.thumbnail;
+            printing?.cancel();
+            printing = paper.animate([{transform:'translateY(-85%)'}, {transform:'translateY(0)'}],
+                {duration: reduced.matches ? 0 : 500, easing:'ease-out'});
+        } else thumbnail.removeAttribute('src');
+    }
 }
-play.addEventListener('click', () => {
-  if (frame) { stopTV(); tvStatus.textContent = 'Sample paused'; return; }
-  if (elapsed >= 8000) elapsed = 0;
-  started = performance.now() - elapsed;
-  tvStatus.textContent = 'Playing sample animation';
-  play.textContent = 'Pause sample';
-  frame = requestAnimationFrame(updateTV);
-});
-print.addEventListener('click', () => {
-  printing?.cancel();
-  printStatus.textContent = 'Printing sample page…';
-  printing = paper.animate([{transform:'translateY(-101%)'},{transform:'translateY(0)'}],
-    {duration:reduced.matches ? 0 : 1900,easing:'ease-out'});
-  printing.onfinish = () => { printStatus.textContent = 'Sample page printed'; };
-});
-const modes = document.querySelectorAll('nav button');
-for (const mode of modes) {
-  mode.addEventListener('click', () => {
-    for (const button of modes) button.setAttribute('aria-pressed', String(button === mode));
-    pdf.hidden = mode.id !== 'pdf-mode';
-    video.hidden = !pdf.hidden;
-    if (video.hidden && frame) { stopTV(); tvStatus.textContent = 'Sample paused'; }
-  });
+
+async function readTab(action = 'exportDeskRead') {
+    const token = ++revision;
+    try {
+        const [tab] = await chrome.tabs.query({active:true, windowId});
+        if (token !== revision) return;
+        if (tab?.id !== activeTabId) {
+            clearPanel('Checking the current preview…');
+            activeTabId = tab?.id;
+            if (action === 'exportDeskClick') return;
+        }
+        if (!tab?.url?.startsWith('https://drive.google.com/')) {
+            clearPanel('Open a Google Drive PDF or video preview.');
+            return;
+        }
+        const state = await chrome.tabs.sendMessage(tab.id, {action, url:tab.url, imageKey}, {frameId:0});
+        if (token === revision) render(state || {});
+    } catch {
+        if (token === revision) clearPanel('Waiting for the Drive viewer. Refresh the tab if it is already open.');
+    }
 }
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden && frame) { stopTV(); tvStatus.textContent = 'Sample paused'; }
-});
+
+async function init() {
+    if (!globalThis.chrome?.tabs) {
+        clearPanel('Open Export desk from the extension icon in a Google Drive tab.');
+        return;
+    }
+    windowId = (await chrome.windows.getCurrent()).id;
+    chrome.tabs.onActivated.addListener(info => {
+        if (info.windowId !== windowId) return;
+        clearPanel('Checking the current preview…');
+        void readTab();
+    });
+    chrome.tabs.onUpdated.addListener((id, change) => {
+        if (id !== activeTabId || (!change.url && change.status !== 'loading')) return;
+        clearPanel('Checking the current preview…');
+        void readTab();
+    });
+    print.addEventListener('click', () => void readTab('exportDeskClick'));
+    async function poll() {
+        if (!document.hidden) await readTab();
+        setTimeout(poll, 650);
+    }
+    void poll();
+}
+void init();

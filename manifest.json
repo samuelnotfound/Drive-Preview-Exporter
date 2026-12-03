@@ -63,6 +63,7 @@
         "src/content/drive/video/bridge.js",
         "src/content/drive/video.js",
         "src/content/drive/docs-auto-export.js",
+        "src/content/drive/export-desk.js",
         "src/content/drive/bootstrap.js"
       ],
       "run_at": "document_idle",

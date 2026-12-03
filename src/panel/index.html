@@ -11,42 +11,35 @@
   <main>
     <header><span class="brand-mark" aria-hidden="true">▤</span> Drive Preview Exporter</header>
     <h1>Export <em>desk.</em></h1>
-    <p class="sub">Try the printer and TV with sample content.</p>
-    <nav aria-label="Choose a preview">
-      <button class="key pdf-key" id="pdf-mode" aria-pressed="true" aria-controls="pdf"><span aria-hidden="true">▤</span> PDF printer</button>
-      <button class="key video-key" id="video-mode" aria-pressed="false" aria-controls="video"><span aria-hidden="true">▣</span> Video TV</button>
-    </nav>
-    <section id="pdf" aria-labelledby="pdf-title">
+    <p class="sub">Checking the current preview…</p>
+    <section id="pdf" aria-labelledby="pdf-title" hidden>
       <div class="desk printer-desk">
         <div class="printer">
           <div class="slot"></div>
           <div class="paper-track">
             <article class="paper">
-              <p class="paper-meta">SAMPLE DOCUMENT</p>
-              <h2>Motion notes</h2>
-              <div class="art-print" aria-hidden="true"><i></i><i></i><i></i></div>
-              <p>One circle, three poses.<br>A study in timing and spacing.</p>
-              <div class="paper-end">STUDIO NOTES <span>01 / 01</span></div>
+              <p class="paper-meta">PDF EXPORT</p>
+              <h2 id="document-name"></h2>
+              <img id="page-image" alt="Latest exported PDF page" hidden>
+              <div class="paper-end">EXPORT DESK <span id="page-count"></span></div>
             </article>
           </div>
         </div>
       </div>
-      <div class="caption"><h2 id="pdf-title">Paper printer</h2><span>Sample PDF · 1 page</span></div>
-      <button class="key print-key" id="print">Print sample page</button>
+      <div class="caption"><h2 id="pdf-title">Paper printer</h2></div>
+      <button class="key print-key" id="print">Download PDF</button>
       <p id="print-status" class="status" role="status"></p>
     </section>
     <section id="video" aria-labelledby="video-title" hidden>
       <div class="desk tv-desk">
         <div class="tv">
           <div class="glass"><div class="scene"><i class="sun"></i><i class="hills"></i></div>
-            <span class="time" aria-hidden="true">00:00</span></div>
+            <span class="time">STANDBY</span></div>
           <div class="speaker"></div>
           <div class="hardware" aria-hidden="true"><i></i><i></i><i></i><b></b></div>
         </div>
       </div>
-      <div class="caption"><h2 id="video-title">Pocket TV</h2><span>Sample animation · 8 sec</span></div>
-      <button class="key tv-key" id="play">Play sample</button>
-      <p id="tv-status" class="status" role="status"></p>
+      <div class="caption"><h2 id="video-title">Pocket TV</h2><span>Use the video export option in the Drive viewer to choose a quality.</span></div>
     </section>
   </main>
 </body>
