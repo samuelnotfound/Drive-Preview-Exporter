@@ -5,6 +5,7 @@
   "description": "Export Google Drive and Classroom document previews as PDF, and Drive videos as MP4.",
   "update_url": "https://raw.githubusercontent.com/samuelnotfound/GDrive-Protected-File-Downloader/main/updates.xml",
   "permissions": [
+    "sidePanel",
     "tabs",
     "scripting",
     "storage",
@@ -131,6 +132,9 @@
       ]
     }
   ],
+  "side_panel": {
+    "default_path": "src/panel/index.html"
+  },
   "action": {
     "default_title": "Drive Preview Exporter"
   }

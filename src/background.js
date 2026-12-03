@@ -16,3 +16,6 @@ importScripts(
     'background/message-router.js',
     'background/lifecycle.js'
 );
+
+chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true })
+    .catch(error => console.warn('Could not enable the exporter side panel.', error));
