@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Export desk · Drive Preview Exporter</title>
+  <link rel="stylesheet" href="panel.css">
+  <script defer src="panel.js"></script>
+</head>
+<body>
+  <main>
+    <header><span class="brand-mark" aria-hidden="true">▤</span> Drive Preview Exporter</header>
+    <h1>Export <em>desk.</em></h1>
+    <p class="sub">Checking the current preview…</p>
+    <section id="pdf" aria-labelledby="pdf-title" hidden>
+      <div class="desk printer-desk">
+        <div class="printer">
+          <div class="slot"></div>
+          <div class="paper-track">
+            <article class="paper">
+              <p class="paper-meta">PDF EXPORT</p>
+              <h2 id="document-name"></h2>
+              <img id="page-image" alt="Latest exported PDF page" hidden>
+              <div class="paper-end">EXPORT DESK <span id="page-count"></span></div>
+            </article>
+          </div>
+        </div>
+      </div>
+      <div class="caption"><h2 id="pdf-title">Paper printer</h2></div>
+      <button class="key print-key" id="print">Download PDF</button>
+      <p id="print-status" class="status" role="status"></p>
+    </section>
+    <section id="video" aria-labelledby="video-title" hidden>
+      <div class="desk tv-desk">
+        <div class="tv">
+          <div class="glass"><div class="scene"><i class="sun"></i><i class="hills"></i></div>
+            <span class="time">STANDBY</span></div>
+          <div class="speaker"></div>
+          <div class="hardware" aria-hidden="true"><i></i><i></i><i></i><b></b></div>
+        </div>
+      </div>
+      <div class="caption"><h2 id="video-title">Pocket TV</h2><span>Use the video export option in the Drive viewer to choose a quality.</span></div>
+    </section>
+  </main>
+</body>
+</html>
