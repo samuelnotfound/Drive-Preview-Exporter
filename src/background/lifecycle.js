@@ -32,7 +32,7 @@ function driveFileIdFromUrl(url) {
         if (host !== 'drive.google.com' && !host.endsWith('.drive.google.com')) return '';
 
         // Match canonical Google Drive preview path: /file/d/<FILE_ID>(/...)
-        const fromPath = parsed.pathname.match(/\/file\/d\/([^/]+)/i);
+        const fromPath = parsed.pathname.match(/\/file\/(?:u\/\d+\/)?d\/([^/]+)/i);
         // If matched and capture group 1 exists, return the file ID
         if (fromPath?.[1]) return fromPath[1];
 
@@ -102,14 +102,10 @@ async function clearTabMediaState(tabId, { clearGlobal = true, fileId = '' } = {
         if (typeof QUALITY_SCAN_TAB_LOCK !== 'undefined') QUALITY_SCAN_TAB_LOCK.delete(tabId);
     } catch (_) {}
 
-    // 5. Clear global streams cache across all tabs if clearGlobal is true
+    // Remove the legacy cross-tab fallback cache from older builds.
     if (clearGlobal) {
-        try {
-            if (typeof clearGlobalStreams === 'function') clearGlobalStreams();
-            else await chrome.storage.local.remove(['psdGlobalStreams']);
-        } catch (_) {}
+        try { await chrome.storage.local.remove('psdGlobalStreams'); } catch (_) {}
     }
-
     // 6. Wipe quality picker cached snapshots from both session storage and local storage
     try {
         // Iterate through storage areas (session for short-term, local for persistence)

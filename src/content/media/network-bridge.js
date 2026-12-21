@@ -36,13 +36,20 @@
         if (!isPlaybackUrl(url)) return;
         const value = String(url);
         const key = value.replace(/([?&](?:range|rn|rbuf|cpn|cver|srfvp|ump|alr)=[^&]*)/gi, '');
-        if (seen.has(key)) return;
-        seen.set(key, Date.now());
+        if (seen.has(key)) {
+            seen.get(key).url = value;
+            return;
+        }
+        seen.set(key, { url: value, capturedAt: Date.now() });
         while (seen.size > MAX_SEEN) {
             const first = seen.keys().next().value;
             if (first === undefined) break;
             seen.delete(first);
         }
+        reportStream(value, source);
+    }
+
+    function reportStream(value, source) {
         try {
             window.top.postMessage({
                 type: 'PSD_GDRIVE_STREAM_DETECTED',
@@ -134,15 +141,19 @@
             const data = event?.data;
             if (!data || data.type !== 'PSD_GDRIVE_STREAM_REPLAY') return;
             if (event.source !== window.top && event.source !== window) return;
-            scanPerformanceEntries();
-            // A replay requested in answer to our own READY must never be answered with another
-            // READY, or the bridge and the controller ping-pong forever (a busy loop that starved
-            // the whole tab). Also never announce more than twice a second.
-            if (data.fromReady) return;
+            if (!trustedHost(location.hostname) || event.origin !== location.origin) return;
             const now = Date.now();
             if (now - lastReadyReply < 500) return;
             lastReadyReply = now;
-            try { window.top.postMessage({ type: 'PSD_GDRIVE_PAGE_BRIDGE_READY', bridgeId, frameUrl: location.href }, TARGET); } catch (_) {}
+            // The isolated listener loads at document_idle. The normal resource
+            // scan deduplicates requests it already announced at document_start.
+            for (const track of seen.values()) {
+                if (now - track.capturedAt < 30000) reportStream(track.url, 'replay');
+            }
+            const fileId = location.href.match(FILE_ID_RE);
+            const id = fileId?.[1] || fileId?.[2];
+            if (id && playbackById[id]) postPlaybackQualities(id, playbackById[id]);
+            scanPerformanceEntries();
         });
     } catch (_) {}
 
@@ -186,10 +197,24 @@
         playbackById[id] = json;
         const heights = heightsFromPlayback(json);
         if (!heights.length) return;
+        // The embedded player can fetch a single SABR transport for both
+        // tracks. The Drive viewer separately lists regular media resources.
+        const formats = json.mediaStreamingData.formatStreamingData;
+        const tracks = [];
+        if (window === window.top && location.hostname === 'drive.google.com') {
+            for (const track of [...(formats.adaptiveTranscodes || []), ...(formats.progressiveTranscodes || [])]) {
+                if (!track.url || !isPlaybackUrl(track.url)) continue;
+                const meta = track.transcodeMetadata || {};
+                if (!/^(audio|video)\/mp4\b/i.test(meta.mimeType || '')) continue;
+                tracks.push({ url: track.url, itag: Number(track.itag), height: Number(meta.height) || 0,
+                    mime: meta.mimeType.split(';')[0], contentLength: Number(meta.contentLength) || 0 });
+            }
+        }
         try {
             window.top.postMessage({
                 type: 'PSD_GDRIVE_PLAYBACK_QUALITIES',
                 fileId: id,
+                tracks,
                 heights,
                 labels: heights.map(h => `${h}p`),
                 bridgeId,

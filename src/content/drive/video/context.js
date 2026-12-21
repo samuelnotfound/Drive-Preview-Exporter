@@ -118,7 +118,16 @@
     function isVideoViewerOpen() {
         const viewer = document.querySelector('div[role="dialog"][aria-label="Showing viewer."]');
         const player = document.querySelector('section[aria-label="Video Player"]');
-        return !!(viewer && player && viewer.getAttribute('aria-hidden') !== 'true');
+        if (viewer?.getAttribute('aria-hidden') === 'true') return false;
+        if (viewer && player) return true;
+        if (!app.isDrivePage()) return false;
+        const data = readActiveItemInfo();
+        const mime = data?.mimeType || data?.mime_type || document.querySelector('meta[itemprop="encodingFormat"]')?.content;
+        return /^video\//i.test(mime || '') || !!player ||
+            !!document.querySelector('iframe[title="YouTube video player" i]') ||
+            [...document.querySelectorAll('video')].some(isVisibleVideoElement) ||
+            !!(video.streamActivityAt && video.fileId &&
+                video.fileId === getCurrentDriveFileContext().fileId);
     }
 
     function readActiveItemInfo() {
@@ -129,7 +138,7 @@
 
     function getCurrentDriveFileContext() {
         const data = readActiveItemInfo();
-        const pathnameId = location.pathname.match(/\/file\/d\/([A-Za-z0-9_-]{10,})/i)?.[1] || '';
+        const pathnameId = location.pathname.match(/\/file\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]{10,})/i)?.[1] || '';
         const fileId = String(
             data?.id || data?.fileId || data?.file_id || data?.resourceId || pathnameId || ''
         ).trim();
@@ -183,6 +192,11 @@
     function resetVideoContextForFileChange() {
         app.videoQuality?.stopWatch?.();
         video.playbackStarted = false;
+        video.streamActivityAt = 0;
+        video.playbackQualityHeights = [];
+        video.playbackQualityLabels = [];
+        video.playbackQualityFileId = '';
+        video.qualityMenuOptions = [];
         video.restorePickerOnFileMenuOpen = false;
         video.formats = cloneFormats({});
         video.pickerFormats = null;

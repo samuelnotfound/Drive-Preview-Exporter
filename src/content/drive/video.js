@@ -109,6 +109,7 @@
         if (!sameSession) return;
 
         if (streams.playbackStarted || streams.video) video.playbackStarted = true;
+        if (streams.video) video.streamActivityAt = Date.now();
         if (streams.formats) video.formats = streams.formats;
         updateVideoMenuState();
     }
@@ -363,6 +364,19 @@
                 return;
             }
 
+            // Some players hide Settings. Offer only the resolutions that
+            // this viewer has actually played when menu scanning fails.
+            const { streams } = await core.sendRuntime({ action: 'getStreams' });
+            if (streams?.fileId === context.fileId && streams.viewerSessionId === context.viewerSessionId) {
+                const heights = (streams.videoCandidates || [])
+                    .filter(track => track.url && track.height > 0 && track.heightSource !== 'probe')
+                    .map(track => track.height);
+                const tracked = [...new Set(heights)].map(height => ({ height, label: height + 'p' }));
+                if (tracked.length) {
+                    await quality.show(applyQualityOptions(tracked), 'Choose a detected quality.', tracked);
+                    return;
+                }
+            }
             video.operation = 'picker';
             updateVideoMenuState();
             await quality.show(
@@ -476,8 +490,8 @@
                 const session = response?.streams;
                 const hasVideo = !!(
                     session?.video
-                    || response?.globalVideo?.url
                     || (session?.formats?.video || []).some(s => s?.url)
+                    || (session?.formats?.progressive || []).some(s => s?.url)
                     || (session?.videoCandidates || []).some(s => s?.url)
                 );
                 if (hasVideo) {
@@ -540,29 +554,8 @@
     }
 
     
-    // Fresh page load: drop any in-memory formats and ask background to wipe
-    // cached streams for this tab so we never reuse URLs from a previous load.
-    (function clearCaptureStateOnPageLoad() {
-        if (window.__PSD_CLEAR_ON_LOAD) return;
-        window.__PSD_CLEAR_ON_LOAD = true;
-        try {
-            video.formats = core.cloneFormats({});
-            video.pickerFormats = null;
-            video.scanCache = null;
-            video.restorePickerOnFileMenuOpen = false;
-            video.qualityMenuOptions = [];
-            video.playbackQualityHeights = [];
-            video.playbackQualityLabels = [];
-            video.playbackQualityFileId = '';
-            video.playbackStarted = false;
-        } catch (_) {}
-        try {
-            chrome.runtime.sendMessage({ action: 'clearTabCaptureState' }, () => {
-                void chrome.runtime.lastError;
-            });
-        } catch (_) {}
-    })();
-
+    // The background navigation listener owns cleanup. A frame loading at
+    // document_idle must never clear the tab's already captured tracks.
     function installStreamStorageListener() {
         if (window.__PSD_STREAM_STORAGE_LISTENER) return;
         window.__PSD_STREAM_STORAGE_LISTENER = true;
@@ -593,6 +586,10 @@
         video.operation = 'idle';
         video.fileId = '';
         video.viewerSessionId = '';
+        video.streamActivityAt = 0;
+        video.playbackQualityHeights = [];
+        video.playbackQualityLabels = [];
+        video.playbackQualityFileId = '';
         video.formats = core.cloneFormats({});
         void quality.clearSnapshot(previousFileId);
     }
@@ -607,18 +604,15 @@
             return;
         }
 
+        video.lastViewerState = open;
         if (open) {
-            video.viewerSessionId = '';
-            video.fileId = '';
-            video.playbackStarted = false;
-            video.lastFilenameSent = '';
+            // A playback event may have bound the viewer before the DOM scan.
             await core.syncViewerContext(true);
         } else {
             resetViewerState(video.fileId);
         }
 
         updateVideoMenuState();
-        video.lastViewerState = open;
     }
 
 

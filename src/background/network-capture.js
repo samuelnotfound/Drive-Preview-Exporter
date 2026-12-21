@@ -12,16 +12,6 @@ const RECENT_STREAM_LIMIT = 96;
 /** Maximum number of probe candidates retained in memory for an active quality probe */
 const PROBE_BUFFER_LIMIT = 48;
 
-/** Storage key under chrome.storage.local where the most recently detected global audio/video streams are saved */
-const GLOBAL_STREAM_KEY = 'psdGlobalStreams';
-
-/** FIFO Promise queue ensuring serialized writes to global streams in chrome.storage.local */
-let globalStreamsQueue = Promise.resolve();
-
-// In-memory mirrors of chrome.storage.local[GLOBAL_STREAM_KEY] for zero-latency lookups
-let GLOBAL_LAST_AUDIO = null;
-let GLOBAL_LAST_VIDEO = null;
-
 /**
  * Deduplication map for chrome.webRequest events.
  * Key: requestId (string), Value: expiration timestamp (number)
@@ -59,81 +49,6 @@ function streamCaptureState(tabId) {
     }
     return state;
 }
-
-/** Returns the last globally captured audio stream */
-function getGlobalLastAudio() { return GLOBAL_LAST_AUDIO; }
-
-/** Returns the last globally captured video stream */
-function getGlobalLastVideo() { return GLOBAL_LAST_VIDEO; }
-
-/**
- * Wipes global audio/video caches from both memory and local storage.
- */
-function clearGlobalStreams() {
-    GLOBAL_LAST_AUDIO = null;
-    GLOBAL_LAST_VIDEO = null;
-    try { chrome.storage.local.remove([GLOBAL_STREAM_KEY]); } catch (_) {}
-}
-
-/**
- * Persists the latest captured stream as the global fallback stream.
- *
- * PURPOSE:
- * If a tab reloads or the content script opens a download overlay before tab formats
- * are fully populated, the extension can fallback to `GLOBAL_LAST_AUDIO` / `GLOBAL_LAST_VIDEO`.
- *
- * @param {string} kind - "audio" or "video"
- * @param {Object} candidate - Captured format descriptor
- * @param {string} rawUrl - Full stream URL
- * @returns {Object} Stored global stream descriptor
- */
-function saveGlobalStream(kind, candidate, rawUrl) {
-    const entry = {
-        url: candidate?.url || cleanURL(rawUrl) || rawUrl,
-        originalUrl: candidate?.originalUrl || rawUrl,
-        mime: candidate?.mime || (kind === 'audio' ? 'audio/mp4' : 'video/mp4'),
-        itag: candidate?.itag || '',
-        height: candidate?.height || 0,
-        contentLength: candidate?.contentLength || 0,
-        capturedAt: Date.now(),
-        tabId: Number.isInteger(candidate?.tabId) ? candidate.tabId : undefined,
-        fileId: candidate?.fileId || ''
-    };
-
-    // Update in-memory reference immediately
-    if (kind === 'audio') GLOBAL_LAST_AUDIO = entry;
-    else GLOBAL_LAST_VIDEO = entry;
-
-    // Serialize persistence to chrome.storage.local
-    try {
-        globalStreamsQueue = globalStreamsQueue.then(async () => {
-            const result = await chrome.storage.local.get([GLOBAL_STREAM_KEY]);
-            const prev = result?.[GLOBAL_STREAM_KEY] || {};
-            const next = {
-                video: kind === 'video' ? entry : (prev.video || GLOBAL_LAST_VIDEO),
-                audio: kind === 'audio' ? entry : (prev.audio || GLOBAL_LAST_AUDIO),
-                timestamp: Date.now()
-            };
-            await chrome.storage.local.set({ [GLOBAL_STREAM_KEY]: next });
-        }).catch(() => {});
-    } catch (_) {}
-
-    return entry;
-}
-
-/**
- * Loads stored global stream records from chrome.storage.local on service worker start.
- */
-async function loadGlobalStreamsFromStorage() {
-    try {
-        const result = await chrome.storage.local.get([GLOBAL_STREAM_KEY]);
-        const data = result?.[GLOBAL_STREAM_KEY];
-        if (data?.audio?.url) GLOBAL_LAST_AUDIO = data.audio;
-        if (data?.video?.url) GLOBAL_LAST_VIDEO = data.video;
-    } catch (_) {}
-}
-// Execute on module load to restore memory mirror from disk
-loadGlobalStreamsFromStorage();
 
 /**
  * Lightweight classification of media streams (audio vs video).
@@ -212,62 +127,24 @@ function buildNetworkCandidate(url, meta) {
     return candidate;
 }
 
-/**
- * Strict file membership verification.
- *
- * PURPOSE:
- * Ensures a captured stream actually belongs to the file open in this tab.
- * Avoids mixing up video files if a user has multiple Google Drive tabs open simultaneously!
- *
- * RULES:
- * 1. If candidate and session both have a fileId -> must match exactly.
- * 2. If stream URL has an embedded fileId query parameter -> must match session fileId.
- * 3. Cross-tab fan-out (`forFanOut: true`) requires an explicit, positive match.
- * 4. Same tab allows unhinted streams because Google Drive often omits fileId from chunk queries.
- *
- * @param {Object} candidate - Captured stream descriptor
- * @param {URL|string} requestUrl - Request URL object
- * @param {Object} session - Tab video session
- * @param {Object} [options]
- * @param {boolean} [options.forFanOut=false] - Whether testing for cross-tab fan-out
- * @returns {boolean} True if stream belongs to this session
- */
-function streamBelongsToSession(candidate, requestUrl, session, { forFanOut = false } = {}) {
+// A videoplayback id identifies media, not necessarily a Drive file. Only the
+// explicit Drive identifiers extracted by parseStreamCandidate can link tabs.
+function streamBelongsToSession(candidate, session, { forFanOut = false } = {}) {
     if (!session) return false;
-    const sessionFileId = String(session.fileId || '').trim();
-    const candidateFileId = String(candidate?.fileId || '').trim();
-
-    // Direct candidate fileId match
-    if (candidateFileId && sessionFileId) {
-        return candidateFileId === sessionFileId;
-    }
-
-    // Inspect URL query parameters for file/drive/doc ID hints
-    let hintedFileId = '';
-    try {
-        const params = requestUrl instanceof URL
-            ? requestUrl.searchParams
-            : new URL(String(requestUrl || '')).searchParams;
-        hintedFileId = String(
-            params.get('id') || params.get('driveid') || params.get('fileid') || ''
-        ).trim();
-    } catch (_) {}
-
-    // Hinted fileId match
-    if (hintedFileId && sessionFileId) {
-        return hintedFileId === sessionFileId;
-    }
-    // Candidate has fileId, but session doesn't know its fileId yet (initial capture)
-    if (candidateFileId && !sessionFileId) return true;
-
-    // Cross-tab fan-out demands a positive match; do not spray unknown streams to all tabs
-    if (forFanOut) return false;
-    // Tab has no fileId yet; seed it
-    if (!sessionFileId) return true;
-    // Same tab, session has fileId, stream has no hint: allow (Drive frequently omits fileId)
-    return true;
+    const fileId = String(candidate?.fileId || '').trim();
+    if (fileId && session.fileId) return fileId === session.fileId;
+    return !forFanOut;
 }
 
+function isPlaybackURL(url) {
+    try {
+        const parsed = new URL(url);
+        return parsed.protocol === 'https:' &&
+            !parsed.searchParams.has('sabr') &&
+            /(?:^|\.)(?:drive\.google\.com|googlevideo\.com|googleusercontent\.com)$/.test(parsed.hostname) &&
+            /\/videoplayback(?:\/|$)/.test(parsed.pathname);
+    } catch (_) { return false; }
+}
 /**
  * Stamped quality probe metadata onto a stream candidate.
  *
@@ -327,12 +204,18 @@ function addToProbeBuffer(state, candidate) {
  * @param {Object} candidate - Captured stream descriptor
  * @returns {Promise<Object>}
  */
-function storeCandidateInSession(tabId, session, candidate) {
-    return queueSessionMutation(tabId, current => {
-        if (!current) return false;
-        // Prevent race condition if tab navigated to a different file
-        if (session.fileId && current.fileId && current.fileId !== session.fileId) return false;
-
+async function storeCandidateInSession(tabId, candidate, forFanOut = false) {
+    let stored = null;
+    await queueSessionMutation(tabId, current => {
+        if (!streamBelongsToSession(candidate, current, { forFanOut })) return false;
+        const state = streamCaptureState(tabId);
+        const probe = state.activeProbe;
+        if (probe && candidate.capturedAt >= probe.startedAt) {
+            tagCandidateWithProbe(candidate, probe);
+            addToProbeBuffer(state, candidate);
+        }
+        pushRecentStream(tabId, candidate);
+        stored = current;
         const activeProbe = current.activeQualityProbe;
         if (activeProbe && Number(candidate.capturedAt) >= Number(activeProbe.startedAt || 0)) {
             tagCandidateWithProbe(candidate, activeProbe);
@@ -378,8 +261,9 @@ function storeCandidateInSession(tabId, session, candidate) {
         current.streamCaptureEnabled = true;
         return current;
     });
+    if (stored) notifyTabOfStream(tabId, stored, candidate);
+    return !!stored;
 }
-
 /**
  * Notifies content script in the browser tab that a new media stream has been intercepted.
  *
@@ -413,41 +297,16 @@ function notifyTabOfStream(tabId, session, candidate) {
  * all open sessions and attaches the stream to the session with matching fileId.
  *
  * @param {Object} candidate - Stream descriptor
- * @param {URL} requestUrl - Stream request URL
  */
-async function fanOutToActiveSessions(candidate, requestUrl) {
-    try {
-        const all = await chrome.storage.local.get(STREAM_STORE_KEY);
-        const sessions = all?.[STREAM_STORE_KEY] || {};
-        for (const [key, session] of Object.entries(sessions)) {
-            const tabId = Number(key);
-            if (!Number.isInteger(tabId) || tabId < 0) continue;
-            if (!session || typeof session !== 'object') continue;
-            // Only attach if explicit fileId matches
-            if (!streamBelongsToSession(candidate, requestUrl, session, { forFanOut: true })) continue;
-
-            pushRecentStream(tabId, candidate);
-            await storeCandidateInSession(tabId, session, candidate);
-            notifyTabOfStream(tabId, session, candidate);
+async function fanOutToActiveSessions(candidate) {
+    if (!candidate.fileId) return;
+    const sessions = await loadSessions();
+    for (const [key, session] of Object.entries(sessions)) {
+        if (streamBelongsToSession(candidate, session, { forFanOut: true })) {
+            await storeCandidateInSession(Number(key), candidate, true);
         }
-    } catch (_) {}
+    }
 }
-
-/**
- * Determines whether this stream should update the global last-known stream caches.
- *
- * @param {number} tabId - Browser tab ID
- * @param {Object} session - Tab session
- * @returns {boolean}
- */
-function shouldUpdateGlobal(tabId, session) {
-    if (!Number.isInteger(tabId) || tabId < 0) return false;
-    if (!session) return false;
-    if (session.fileId || session.streamCaptureEnabled || session.playbackStarted) return true;
-    const state = streamCaptureState(tabId);
-    return !!state?.activeProbe;
-}
-
 /**
  * Remembers a request ID to prevent duplicate processing within 15 seconds.
  *
@@ -479,78 +338,23 @@ function rememberRequestId(requestId) {
  * @param {Object} meta - WebRequest event metadata
  */
 async function recordNetworkStream(tabId, url, meta = {}) {
-    // Only process Google video streaming URLs
-    if (!url || !url.includes('videoplayback')) return;
-
-    // Deduplicate dual onBeforeRequest and onResponseStarted listener events
+    if (!isPlaybackURL(url)) return;
     if (meta.requestId && rememberRequestId(meta.requestId)) return;
-
-    let requestUrl;
-    try { requestUrl = new URL(url); } catch (_) { return; }
-
-    // Parse stream candidate descriptor
     const candidate = buildNetworkCandidate(url, { ...meta, tabId });
     if (!candidate) return;
-
-    // Classify audio vs video
-    const kind = (typeof classifySimple === 'function')
-        ? classifySimple(url, candidate)
-        : (/mime=audio/i.test(url) ? 'audio' : 'video');
-    if (kind === 'audio') {
-        if (!/audio/i.test(String(candidate.mime || ''))) candidate.mime = 'audio/mp4';
+    if (classifySimple(url, candidate) === 'audio' && !/audio/i.test(candidate.mime)) {
+        candidate.mime = 'audio/mp4';
     }
-
-    // If request has no valid tab ID (e.g. background service or detached iframe), fan out
-    if (!Number.isInteger(tabId) || tabId < 0) {
-        await fanOutToActiveSessions(candidate, requestUrl);
-        return;
-    }
-
-    // Check active quality probe in memory
-    const state = streamCaptureState(tabId);
-    const activeProbe = state.activeProbe;
-    if (activeProbe && Number(candidate.capturedAt) >= Number(activeProbe.startedAt || 0)) {
-        tagCandidateWithProbe(candidate, activeProbe);
-        addToProbeBuffer(state, candidate);
-    }
-    pushRecentStream(tabId, candidate);
 
     try {
-        let session = await getStoredSession(Number(tabId));
-        // Initialize blank session if tab has no stored session yet
-        if (!session) {
-            session = {
-                fileId: '',
-                filename: '',
-                formats: { video: [], audio: [], progressive: [] },
-                videoCandidates: [],
-                audioCandidates: [],
-                streamCaptureEnabled: true,
-                playbackStarted: true
-            };
-            await setStoredSession(Number(tabId), session);
+        if (Number.isInteger(tabId) && tabId >= 0) {
+            if (await storeCandidateInSession(tabId, candidate)) return;
         }
-
-        // If fileId doesn't match this tab's session, attempt cross-tab fan out
-        if (session.fileId && !streamBelongsToSession(candidate, requestUrl, session)) {
-            await fanOutToActiveSessions(candidate, requestUrl);
-            return;
-        }
-
-        // Update global fallback caches if session is active
-        if (shouldUpdateGlobal(tabId, session)) {
-            saveGlobalStream(kind, candidate, url);
-        }
-
-        // Persist candidate into session storage
-        await storeCandidateInSession(tabId, session, candidate);
-        // Dispatch IPC notification to tab content script
-        notifyTabOfStream(tabId, session, candidate);
-    } catch (_) {
-        try { await fanOutToActiveSessions(candidate, requestUrl); } catch (__) {}
+        await fanOutToActiveSessions(candidate);
+    } catch (error) {
+        console.warn('Could not store playback track:', error?.name);
     }
 }
-
 /**
  * Event Listener: chrome.webRequest.onBeforeRequest
  *

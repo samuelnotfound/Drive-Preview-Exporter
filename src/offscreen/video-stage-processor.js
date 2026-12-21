@@ -78,7 +78,10 @@
 
     /** Chrome saves the disk-backed File URL and confirms the download's final state. */
     async function saveFile(file, filename, jobId) {
-        const url = URL.createObjectURL(file);
+        // OPFS .part files have no MP4 MIME type. Chrome may otherwise
+        // replace the requested .mp4 suffix with .txt. Keep the disk backing.
+        const mp4 = file.slice(0, file.size, 'video/mp4');
+        const url = URL.createObjectURL(mp4);
         pendingSaves.set(jobId, url);
         try {
             const reply = await chrome.runtime.sendMessage({

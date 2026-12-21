@@ -141,30 +141,34 @@ async function handleClearQualityPickerSnapshot({ request }) {
 async function handleSetVideoContext({ request, tabId }) {
     const fileId = String(request.fileId || '').trim();
     const viewerSessionId = String(request.viewerSessionId || '').trim();
-    const pageBridgeId = String(request.pageBridgeId || '').trim();
     const filename = String(request.filename || '').trim();
 
-    const current = await getStoredSession(tabId);
-    const changed = !current
-        || current.fileId !== fileId
-        || current.viewerSessionId !== viewerSessionId
-        || (pageBridgeId && current.pageBridgeId && current.pageBridgeId !== pageBridgeId);
-
-    const next = changed
-        ? emptySession(fileId, filename || 'gdrive-video', viewerSessionId)
-        : {
-            ...current,
-            fileId: fileId || current.fileId,
-            filename: filename || current.filename,
-            viewerSessionId: viewerSessionId || current.viewerSessionId,
-            pageBridgeId: pageBridgeId || current.pageBridgeId || ''
-        };
-
-    // Enable stream capture immediately for active viewer session
-    next.streamCaptureEnabled = true;
-    if (!changed && pageBridgeId) next.pageBridgeId = pageBridgeId;
-
-    await setStoredSession(tabId, next);
+    let changed = false;
+    let next;
+    await queueSessionMutation(tabId, current => {
+        // Playback can begin before document_idle. Bind those tracks to the
+        // first viewer without discarding them or carrying them to a new file.
+        const firstBind = !current.viewerSessionId && !current.fileId;
+        changed = current.fileId !== fileId || current.viewerSessionId !== viewerSessionId;
+        if (changed) {
+            next = emptySession(fileId, filename, viewerSessionId);
+            const state = streamCaptureState(tabId);
+            const early = firstBind ? state.recentStreams.filter(track =>
+                streamBelongsToSession(track, next)
+            ) : [];
+            clearStreamCaptureState(tabId);
+            for (const track of early.slice().reverse()) {
+                pushRecentStream(tabId, track);
+                addCapturedStreamToSession(next, track, isAudioStream(track));
+                next.playbackStarted = true;
+            }
+        } else {
+            next = current;
+            if (filename) next.filename = filename;
+        }
+        next.streamCaptureEnabled = true;
+        return next;
+    });
     if (changed) setBadge('');
     return { success: true, changed, session: next };
 }
@@ -251,20 +255,44 @@ function addCapturedStreamToSession(session, candidate, isAudio) {
     };
 }
 
+// Accept only Drive's MP4 playback resources for the currently bound viewer.
+// Keep the URLs intact. Adding an itag or other metadata could break signatures.
+async function handlePlaybackTracks({ request, tabId, sender }) {
+    if (sender.frameId !== 0 || !Array.isArray(request.tracks)) return invalidTabResponse();
+    let accepted = 0;
+    await queueSessionMutation(tabId, session => {
+        if (!session.fileId || session.fileId !== request.fileId ||
+            !session.viewerSessionId || session.viewerSessionId !== request.viewerSessionId) return false;
+        for (const item of request.tracks.slice(0, 32)) {
+            if (!isPlaybackURL(item?.url)) continue;
+            const track = parseStreamCandidate(item.url);
+            if (!track || !streamBelongsToSession(track, session)) continue;
+            if (!/^(audio|video)\/mp4$/i.test(item.mime)) continue;
+            if (track.itag && Number(track.itag) !== Number(item.itag)) continue;
+            track.itag ||= String(Number(item.itag) || '');
+            track.mime ||= item.mime;
+            track.height ||= Number(item.height) || 0;
+            track.contentLength ||= Number(item.contentLength) || 0;
+            track.source = 'drive-playback';
+            track.fileId = session.fileId;
+            addCapturedStreamToSession(session, track, isAudioStream(track));
+            accepted++;
+        }
+        return accepted ? session : false;
+    });
+    return { success: accepted > 0, accepted };
+}
+
 /**
  * Action: pageStreamDetected
  * Receives stream detection messages from content script fetch/XHR hooks (network-bridge.js).
  */
 async function handlePageStreamDetected({ request, tabId }) {
     const url = String(request.url || '').trim();
-    if (!url || !url.includes('/videoplayback')) return { success: false, error: 'Not a Drive playback URL.' };
-
+    if (!isPlaybackURL(url)) return { success: false, error: 'Not a Drive playback URL.' };
     const parsed = parseStreamCandidate(url, url);
     if (!parsed) return { success: false, error: 'Could not parse Drive playback URL.' };
 
-    // Tag into the in-memory probe buffer FIRST (same as webRequest path)
-    const state = streamCaptureState(tabId);
-    const activeProbe = state.activeProbe;
     const candidate = {
         ...parsed,
         pageBridgeId: String(request.pageBridgeId || ''),
@@ -272,12 +300,6 @@ async function handlePageStreamDetected({ request, tabId }) {
         source: String(request.source || 'page-bridge'),
         capturedAt: Date.now()
     };
-    if (activeProbe && Number(candidate.capturedAt) >= Number(activeProbe.startedAt || 0)) {
-        tagCandidateWithProbe(candidate, activeProbe);
-        addToProbeBuffer(state, candidate);
-    }
-    pushRecentStream(tabId, candidate);
-
     const session = await getStoredSession(tabId);
     const fileId = String(request.fileId || session?.fileId || '').trim();
     const viewerSessionId = String(request.viewerSessionId || session?.viewerSessionId || '').trim();
@@ -305,13 +327,13 @@ async function handlePageStreamDetected({ request, tabId }) {
             );
         }
 
-        const rawUrl = String(candidate.originalUrl || candidate.url || '');
-        const isAudio = rawUrl.includes('mime=audio') || isAudioStream(candidate);
-        if (isAudio && typeof saveGlobalStream === 'function') {
-            saveGlobalStream('audio', candidate, rawUrl);
-        } else if (!isAudio && typeof saveGlobalStream === 'function') {
-            saveGlobalStream('video', candidate, rawUrl);
+        const state = streamCaptureState(tabId);
+        if (state.activeProbe && candidate.capturedAt >= state.activeProbe.startedAt) {
+            tagCandidateWithProbe(candidate, state.activeProbe);
+            addToProbeBuffer(state, candidate);
         }
+        pushRecentStream(tabId, candidate);
+        const isAudio = isAudioStream(candidate);
         addCapturedStreamToSession(current, candidate, isAudio);
         current.playbackStarted = true;
         current.streamCaptureEnabled = true;
@@ -481,6 +503,18 @@ async function handleCaptureQualityForDownload({ request, tabId }) {
         return { success: false, error: 'Another quality capture is already running.' };
     }
 
+    // Use an independently identified current track even when the embedded
+    // player doesn't expose its settings. Recovery still requires a fresh URL.
+    if (!forceFresh && isCurrentSession(found.session)) {
+        const recent = item => item?.url && Date.now() - item.capturedAt < 120000;
+        const video = found.session.videoCandidates?.find(item =>
+            recent(item) && matchesQualityStream(item, height));
+        if (video) {
+            const audio = isMuxedStream(video) ? null : found.session.audioCandidates?.find(recent);
+            if (audio || isMuxedStream(video)) return { success: true, video, audio, height, label };
+        }
+    }
+
     const work = (async () => {
         let probe;
         try {
@@ -565,161 +599,10 @@ async function handleCaptureQualityForDownload({ request, tabId }) {
     }
 }
 
-/**
- * Action: clearTabCaptureState
- * Wipes capture state for a tab upon request.
- */
-async function handleClearTabCaptureState({ tabId }) {
-    if (!Number.isInteger(tabId) || tabId < 0) return { success: false };
-    try {
-        if (typeof clearTabMediaState === 'function') {
-            await clearTabMediaState(tabId, { clearGlobal: true });
-        } else {
-            await clearStoredSession(tabId);
-            clearStreamCaptureState(tabId);
-            try {
-                if (typeof GLOBAL_LAST_AUDIO !== 'undefined') GLOBAL_LAST_AUDIO = null;
-                if (typeof GLOBAL_LAST_VIDEO !== 'undefined') GLOBAL_LAST_VIDEO = null;
-            } catch (_) {}
-            try { await chrome.storage.local.remove(['psdGlobalStreams']); } catch (_) {}
-        }
-    } catch (_) {}
-    return { success: true };
-}
-
-/**
- * Action: getStreams
- * Aggregates all discovered streams and formats for the tab, merging recent captures.
- */
-const handleGetStreams = async ({ tabId }) => {
-    if (typeof loadGlobalStreamsFromStorage === 'function') {
-        await loadGlobalStreamsFromStorage();
-    }
-
-    let session = Number.isInteger(tabId) ? await getStoredSession(tabId) : null;
-    const globalAudio = typeof getGlobalLastAudio === 'function' ? getGlobalLastAudio() : null;
-    const globalVideo = typeof getGlobalLastVideo === 'function' ? getGlobalLastVideo() : null;
-    const recent = (Number.isInteger(tabId) && typeof streamCaptureState === 'function')
-        ? (streamCaptureState(tabId)?.recentStreams || [])
-        : [];
-
-    const recentVideo = recent.filter(s => s?.url && !isAudioStream(s));
-    const recentAudio = recent.filter(s => s?.url && isAudioStream(s));
-
-    if (!session) {
-        session = {
-            fileId: '',
-            filename: '',
-            formats: { video: [], audio: [], progressive: [] },
-            videoCandidates: [],
-            audioCandidates: [],
-            streamCaptureEnabled: true
-        };
-    }
-    session.formats = session.formats || { video: [], audio: [], progressive: [] };
-    session.videoCandidates = Array.isArray(session.videoCandidates) ? session.videoCandidates : [];
-    session.audioCandidates = Array.isArray(session.audioCandidates) ? session.audioCandidates : [];
-
-    // Merge recent video captures
-    for (const stream of recentVideo) {
-        session.videoCandidates = addUniqueCandidate(session.videoCandidates, stream, 24);
-        if (isMuxedStream(stream)) {
-            session.formats.progressive = mergeFormatLists(
-                session.formats.progressive || [],
-                [{ ...stream, progressive: true }],
-                byHeightWidthThenSize,
-                24
-            );
-        } else {
-            session.formats.video = mergeFormatLists(
-                session.formats.video || [],
-                [stream],
-                byHeightWidthThenSize,
-                48
-            );
-        }
-        if (!session.video) {
-            session.video = stream.url;
-            session.videoOriginal = stream.originalUrl || stream.url;
-        }
-    }
-
-    // Merge global fallback video
-    if (globalVideo?.url && !(session.formats.video || []).length && !(session.formats.progressive || []).length) {
-        session.videoCandidates = addUniqueCandidate(session.videoCandidates, globalVideo, 24);
-        session.formats.video = mergeFormatLists(session.formats.video || [], [globalVideo], byHeightWidthThenSize, 48);
-        session.video = globalVideo.url;
-        session.videoOriginal = globalVideo.originalUrl || globalVideo.url;
-    }
-
-    // Merge recent audio captures
-    for (const stream of recentAudio) {
-        session.audioCandidates = addUniqueCandidate(session.audioCandidates, stream, 8);
-        if (!session.audio) {
-            session.audio = stream.url;
-            session.audioOriginal = stream.originalUrl || stream.url;
-        }
-    }
-    if (!session.audio && globalAudio?.url) {
-        session.audio = globalAudio.url;
-        session.audioOriginal = globalAudio.originalUrl || globalAudio.url;
-        session.audioCandidates = addUniqueCandidate(session.audioCandidates, globalAudio, 8);
-    }
-    if (session.audio) {
-        const a = session.audioCandidates[0] || globalAudio || recentAudio[0] || {
-            url: session.audio,
-            originalUrl: session.audioOriginal || session.audio,
-            mime: 'audio/mp4'
-        };
-        session.formats.audio = [{
-            ...a,
-            url: cleanURL(a.originalUrl || a.url) || a.url,
-            originalUrl: a.originalUrl || a.url,
-            id: a.id || `audio:${a.itag || ''}`
-        }];
-    }
-
-    // Persist merged state into storage
-    if (Number.isInteger(tabId) && tabId >= 0 && (session.fileId || session.video || session.audio)) {
-        try {
-            const existing = await getStoredSession(tabId);
-            if (existing) {
-                await queueSessionMutation(tabId, current => {
-                    if (!current) return false;
-                    current.video = current.video || session.video;
-                    current.videoOriginal = current.videoOriginal || session.videoOriginal;
-                    current.audio = current.audio || session.audio;
-                    current.audioOriginal = current.audioOriginal || session.audioOriginal;
-                    current.videoCandidates = mergeFormatLists(
-                        current.videoCandidates || [], session.videoCandidates || [], byHeightWidthThenSize, 48
-                    );
-                    current.audioCandidates = addUniqueCandidate(
-                        current.audioCandidates || [], session.audioCandidates?.[0], 8
-                    );
-                    current.formats = current.formats || { video: [], audio: [], progressive: [] };
-                    current.formats.video = mergeFormatLists(
-                        current.formats.video || [], session.formats.video || [], byHeightWidthThenSize, 48
-                    );
-                    current.formats.audio = (current.formats.audio?.length ? current.formats.audio : session.formats.audio) || [];
-                    current.formats.progressive = mergeFormatLists(
-                        current.formats.progressive || [], session.formats.progressive || [], byHeightWidthThenSize, 24
-                    );
-                    current.streamCaptureEnabled = true;
-                    return current;
-                });
-                session = await getStoredSession(tabId) || session;
-            }
-        } catch (_) {}
-    }
-
-    return {
-        streams: session,
-        globalAudio: session.formats?.audio?.[0] || globalAudio || null,
-        globalVideo: (session.formats?.video || [])[0] || globalVideo || null,
-        recentCount: recent.length
-    };
-};
-
+// Both capture paths persist tracks in this tab's session.
+const handleGetStreams = async ({ tabId }) => ({
+    streams: await getStoredSession(tabId)
+});
 /**
  * Action: downloadVideo
  * Initiates the video download process.
@@ -928,11 +811,11 @@ const ACTION_HANDLERS = Object.freeze({
     setVideoContext: requireDriveTab(handleSetVideoContext),
     updateFilename: requireDriveTab(handleUpdateFilename),
     pageStreamDetected: requireDriveTab(handlePageStreamDetected),
+    drivePlaybackTracks: requireDriveTab(handlePlaybackTracks),
     videoPlaybackIntent: requireDriveTab(handleVideoPlaybackIntent, () => ({ success: false })),
     videoPlaybackStarted: requireDriveTab(handleVideoPlaybackStarted, () => ({ success: false })),
     listPlayerQualityLabels: requireDriveTab(handleListPlayerQualityLabels),
     captureQualityForDownload: requireDriveTab(handleCaptureQualityForDownload),
-    clearTabCaptureState: requireDriveTab(handleClearTabCaptureState),
     getStreams: handleGetStreams,
     downloadVideo: handleDownloadVideo,
     activateVideoStage: requireDriveTab(handleActivateVideoStage)

@@ -174,9 +174,6 @@ function pickBestAudioFromPools(session, tabId) {
         ...(tabId != null ? (streamCaptureState(tabId)?.recentStreams || []).filter(isAudioStream) : [])
     ].filter(item => item?.url);
 
-    const globalAudio = typeof getGlobalLastAudio === 'function' ? getGlobalLastAudio() : null;
-    if (globalAudio?.url) pools.push(globalAudio);
-
     const best = dedupeAudioFormats(pools).sort((a, b) =>
         (Number(b.contentLength || 0) - Number(a.contentLength || 0)) ||
         (Number(b.capturedAt || 0) - Number(a.capturedAt || 0))
@@ -329,7 +326,7 @@ async function startVideoDownload(tabId, request = {}) {
     if (selected.missingAudio || (selected.mode === 'adaptive' && !selected.audio?.url)) {
         return {
             success: false,
-            error: 'Video stream is ready but no audio track was captured yet. Play the video for a few seconds, then try Download again.'
+            error: 'No audio track was detected for this video. Refresh Drive and play the video again.'
         };
     }
 

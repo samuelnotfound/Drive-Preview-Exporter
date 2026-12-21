@@ -713,7 +713,6 @@
         try {
             const response = await core.sendRuntime({ action: 'getStreams' });
             const session = response?.streams;
-            const globalAudio = response?.globalAudio;
 
             const audioEntries = [];
             if (session?.audio) {
@@ -729,7 +728,6 @@
             for (const a of (session?.formats?.audio || [])) {
                 if (a?.url) audioEntries.push(a);
             }
-            if (globalAudio?.url) audioEntries.push(globalAudio);
             if (!audioEntries.length) return;
 
             const shared = audioEntries[0];
@@ -939,6 +937,13 @@
         app.video?.updateMenuState();
     }
 
+    function showStartError(message) {
+        // Drive may have removed the entire menu while the request was pending.
+        close();
+        videoOverlay.show(true);
+        videoOverlay.update({ stage: 'error', message });
+    }
+
     async function downloadFromPicker() {
         const rootGuard = document.getElementById('psd-video-quality-picker');
         const btnGuard = rootGuard?.querySelector('#psd-video-quality-download');
@@ -988,10 +993,7 @@
 
         if (!capture?.success || !capture.video?.url) {
             button.disabled = false;
-            status.textContent = capture?.error || 'Could not capture a stream for that quality.';
-            video.operation = 'picker';
-            app.video?.updateMenuState();
-            try { await ensureQualityPickerMounted({ reopenIfMissing: true }); } catch (_) {}
+            showStartError(capture?.error || 'Could not capture a stream for that quality.');
             return;
         }
 
@@ -1020,9 +1022,7 @@
 
         if (!response?.success) {
             button.disabled = false;
-            status.textContent = response?.error || 'Could not start the export.';
-            video.operation = 'picker';
-            app.video?.updateMenuState();
+            showStartError(response?.error || 'Could not start the export.');
             return;
         }
 

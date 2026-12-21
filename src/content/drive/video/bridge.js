@@ -22,7 +22,7 @@
 
     async function handleDetectedStream(data) {
         if (typeof data.url !== 'string' || !data.url.includes('videoplayback')) return;
-        if (!core.isVideoViewerOpen()) return;
+        if (!core.isVideoViewerOpen() && !core.getCurrentDriveFileContext().fileId) return;
         if (!video.fileId || !video.viewerSessionId) await core.syncViewerContext(false);
 
         try {
@@ -38,6 +38,7 @@
             if (!response?.success) return;
 
             video.playbackStarted = true;
+            video.streamActivityAt = Date.now();
             if (response.session?.formats) video.formats = response.session.formats;
             app.video.updateMenuState();
             if (video.operation === 'picker') quality.update();
@@ -45,6 +46,8 @@
     }
 
     function handlePlaybackQualities(data) {
+        const fileId = core.getCurrentDriveFileContext().fileId;
+        if (fileId && data.fileId && fileId !== data.fileId) return;
         const heights = Array.isArray(data.heights) ? data.heights.map(Number).filter(Boolean) : [];
         if (!heights.length) return;
         // Prefer the highest set we have seen for this page/session.
@@ -57,6 +60,17 @@
         try { app.video?.updateMenuState?.(); } catch (_) {}
     }
 
+    async function acceptPlaybackTracks(data) {
+        const fileId = core.getCurrentDriveFileContext().fileId;
+        if (!fileId || data.fileId !== fileId || !Array.isArray(data.tracks)) return;
+        if (!video.viewerSessionId || video.fileId !== fileId) await core.syncViewerContext(false);
+        if (video.fileId !== fileId) return;
+        await core.sendRuntime({
+            action: 'drivePlaybackTracks', fileId, viewerSessionId: video.viewerSessionId,
+            tracks: data.tracks.slice(0, 32)
+        });
+    }
+
     async function handlePageBridgeMessage(event) {
         const data = event?.data;
         if (!data || typeof data !== 'object' || window.top !== window) return;
@@ -66,7 +80,10 @@
             return;
         }
         if (data.type === 'PSD_GDRIVE_STREAM_DETECTED') await handleDetectedStream(data);
-        if (data.type === 'PSD_GDRIVE_PLAYBACK_QUALITIES') handlePlaybackQualities(data);
+        if (data.type === 'PSD_GDRIVE_PLAYBACK_QUALITIES') {
+            handlePlaybackQualities(data);
+            if (event.source === window) await acceptPlaybackTracks(data);
+        }
     }
 
     function installPageNetworkRelay() {
