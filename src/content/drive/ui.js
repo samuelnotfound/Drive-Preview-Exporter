@@ -587,6 +587,7 @@
     }
     const INPAGE_RING_CIRCUMFERENCE = 2 * Math.PI * 17;
     function updateInPageOverlay(status, detail, percent) {
+        app.exportDesk?.progress(status, detail);
         // Page-capture and PDF-assembly errors are silent. Reporters may still
         // send the failure to the background for cleanup and diagnostics.
         if (/^(?:Capture incomplete|PDF conversion failed|PDF incomplete|Some pages were not captured|Preview unavailable)$/i
